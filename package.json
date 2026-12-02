@@ -1,0 +1,13 @@
+{
+  "name": "solar-whatsapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node --env-file=.env monitor.js",
+    "check:siseli": "node --env-file=.env monitor.js --check-siseli",
+    "setup:whatsapp": "node --env-file=.env monitor.js --setup-whatsapp",
+    "test:whatsapp": "node --env-file=.env monitor.js --test-whatsapp"
+  }
+}

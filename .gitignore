@@ -1,0 +1,22 @@
+# Credentials and local environment
+.env
+.env.*
+!.env.example
+.envrc
+.envrc.local
+
+# Dependencies and generated output
+node_modules/
+coverage/
+*.log
+
+# Runtime data and pairing state
+/data/
+grid-state.json
+grid-state.json.tmp
+whatsapp-agent.json
+whatsapp-agent.json.tmp
+
+# OS metadata
+.DS_Store
+Thumbs.db
