@@ -12,6 +12,10 @@ coverage/
 
 # Runtime data and pairing state
 /data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 grid-state.json
 grid-state.json.tmp
 whatsapp-agent.json

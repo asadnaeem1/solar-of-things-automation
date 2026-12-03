@@ -24,7 +24,7 @@ Reading time: 15 Jan 2026, 7:30 pm
 
 - A Solar of Things account that can view the inverter on [the Siseli portal](https://solar.siseli.com/). The inverter must report AC input voltage in volts.
 - Access to **WhatsApp → Settings → Agents** in the personal WhatsApp app. This setup uses the [WhatsApp Agent Platform](https://www.whatsapp.com/developer/WhatsApp-Agent-Platform-Developer-Manual.pdf).
-- [Node.js 22 or later](https://nodejs.org/en/download) on a machine that can stay on and reach Siseli and WhatsApp over HTTPS. The project has no npm dependencies.
+- [Node.js 22.13 or later](https://nodejs.org/en/download) on a machine that can stay on and reach Siseli and WhatsApp over HTTPS. The project has no npm dependencies.
 - An inverter logger and internet connection that can keep reporting during a grid outage if you want alerts while the grid is still off.
 
 ## Setup
@@ -68,12 +68,16 @@ npm run check:siseli
 
 The worker uses the login to open a Siseli session for your private inverter readings. It reuses the session for polling, refreshes it as needed, and signs in again if the refresh credentials expire.
 
-### 3. Create and pair your personal WhatsApp agent
+### 3. Choose a WhatsApp setup method
+
+Use the [setup dashboard](#setup-dashboard) to pair, test, and manage multiple agents. The command-line flow below also works for an agent configured in `.env`.
+
+#### Pair from the command line
 
 1. On your phone, open **WhatsApp → Settings → Agents → Create an agent**. Give the agent a name you’ll recognize in your chats, such as **Solar Alerts**. If you already created an agent, open its chat.
 2. Open **Chat info → API key** for that agent. Copy the key into `.env` as `WHATSAPP_API_KEY` and set `WHATSAPP_PROVIDER=agent`. Keep the key in `.env` and the pairing code in the WhatsApp chat.
 3. On the machine that will run the worker, run `npm run setup:whatsapp`. While it is waiting, send the exact `solar` code printed in your terminal as a message in the agent’s chat.
-4. Wait for `WhatsApp agent linked` in the terminal. The setup command saves the recipient for that agent key in `data/whatsapp-agent.json` by default. The agent sends alerts to the account that created it, so the phone number field is unnecessary for this provider.
+4. Wait for `WhatsApp agent linked` in the terminal. The setup command saves the link in the local SQLite database. The agent sends alerts to the account that created it, so the phone number field is unnecessary for this provider.
 
 ```dotenv
 WHATSAPP_PROVIDER=agent
@@ -88,7 +92,7 @@ Pair again if you rotate the API key, move to a different WhatsApp account, or s
 npm run test:whatsapp
 ```
 
-This sends one real message. Open the agent chat and look for `Solar Max test: WhatsApp alerts are connected.` Once it arrives, start the worker:
+This sends one real message per linked agent. Open the agent chat and look for `Solar Max test: WhatsApp alerts are connected.` Once it arrives, start the worker:
 
 ```bash
 npm start
@@ -96,9 +100,52 @@ npm start
 
 Leave it running for continuous alerts. The first fresh sample sets the starting state and does not send an alert on a new installation. Press `Ctrl+C` to stop a foreground run.
 
+## Setup dashboard
+
+The setup page manages WhatsApp delivery and checks the Siseli connection. It does not show solar history or controls for the inverter.
+
+1. Set `DASHBOARD_PASSWORD` in `.env` to a strong password of at least 12 characters. Leave it blank to run without a web page.
+2. Run `npm start` and open `http://127.0.0.1:8787` on the server. Sign in with the password from `.env`.
+3. Choose **Check connection** to run the equivalent of `npm run check:siseli` for live telemetry.
+4. Under **Add an agent**, enter an agent name and the API key from that agent’s WhatsApp chat. Choose **Get pairing code** and send the displayed code in that exact chat.
+5. Once the agent appears under **Connected agents**, choose **Send test** and check that chat. Repeat for each agent that should receive alerts.
+
+Every linked agent receives new grid alerts and daily summaries. Each agent must be paired with the WhatsApp account that created it. A delivery failure retries independently for that agent. Removing an agent also removes its queued alerts. The existing agent linked in `data/whatsapp-agent.json` is imported on the first run with its matching `.env` key.
+
+### Access from another device
+
+Keep Node listening on `127.0.0.1`. Use an HTTPS proxy on the always-on machine, and set `DASHBOARD_ORIGIN` to the exact URL you open in the browser. Keep the dashboard password in `.env` either way.
+
+For private access across networks, use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Enable HTTPS and Serve on the tailnet if prompted, run `tailscale serve --bg http://127.0.0.1:8787`, and set `DASHBOARD_ORIGIN` to its resulting HTTPS URL. Restart `npm start` after changing `.env`. Open the HTTPS URL from a device connected to the same tailnet.
+
+For a hostname you already route to the server, [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy) can terminate HTTPS. Set `DASHBOARD_ORIGIN=https://solar.example.com`, replacing the hostname with yours, and configure:
+
+```caddyfile
+solar.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+### Command-line setup
+
+The earlier `npm run setup:whatsapp` command still pairs the agent whose key is in `.env`. `npm run test:whatsapp` sends one real test to each linked agent. The dashboard’s **Send test** button only sends to the selected agent.
+
+## Midnight summary
+
+At midnight in `TIME_ZONE`, the worker prepares a summary for the day that just ended. It uses the recorded readings and waits for delivery independently for each agent. If the process restarts, the SQLite records prevent a second summary from being queued for the same day. Previously unsent reports can be sent after the worker comes back online.
+
+| In the summary | Where it comes from |
+| --- | --- |
+| Daily solar generation | The station’s daily kWh total from Siseli. For a station with multiple inverters, this is the station-wide total. If unavailable, use the latest daily inverter counter or estimate kWh from observed power samples up to 15 minutes apart. Estimates state their sample coverage. |
+| Peak solar, peak load, and battery range | The maximum or range across valid readings saved for the day, when those fields are available. |
+| Grid off and on times | Timestamped changes in the inverter’s AC input voltage. The time is when the cloud sample observed the change. |
+| Sample coverage | Number of stored samples and the first and last observed time. |
+
+SQLite keeps one row per distinct inverter timestamp in `data/solar.sqlite` by default. Days with little telemetry can have partial metrics. The worker does not reconstruct missing grid changes or solar peaks from before it started recording. Keep the database private and on persistent storage. It also contains linked agent keys and the pending delivery queue.
+
 ## Run it continuously
 
-Run one worker for the configured inverter. Use the project directory as the working directory so the worker can read `.env` and resolve its state paths. Give the service account access to `.env` and write access to the state directory.
+Run one worker for the configured inverter. Use the project directory as the working directory so the worker can read `.env` and resolve the database path. Give the service account access to `.env` and write access to the database directory.
 
 On Linux with systemd, the following is a starting point for `/etc/systemd/system/solar-of-things.service`. Set `User` to a local account that can run the worker, point `WorkingDirectory` at your checkout, and use the Node path reported by `command -v node` in `ExecStart`.
 
@@ -139,8 +186,11 @@ On Windows or macOS, the same `npm start` command works in a terminal. If you wa
 | `WHATSAPP_API_KEY` | Required | API key from the agent chat. |
 | `POLL_SECONDS` | `60` | Delay between checks. The minimum is 30 seconds. |
 | `MAX_SAMPLE_AGE_SECONDS` | `900` | Maximum age of a sample eligible to change the grid state. The minimum is 60 seconds. |
-| `STATE_PATH` | `data/grid-state.json` | Saves the latest state and pending alerts. The pairing file lives alongside it. Keep both on persistent storage. |
-| `TIME_ZONE` | `Asia/Karachi` | IANA time zone used in alert timestamps. Set it to your local time zone. |
+| `DB_PATH` | `data/solar.sqlite` | Stores readings, linked agents, and the delivery queue. Run with a separate database when changing inverter or time zone. |
+| `DASHBOARD_PASSWORD` | Unset | Password for the setup dashboard. An unset value disables the server. |
+| `DASHBOARD_PORT` | `8787` | Local port used by the dashboard and your HTTPS proxy. |
+| `DASHBOARD_ORIGIN` | Unset | Exact HTTPS origin accepted in addition to the local dashboard address. |
+| `TIME_ZONE` | `Asia/Karachi` | IANA time zone for timestamps and the midnight summary. Set it before the first run. |
 
 Existing installations can also use `WHATSAPP_PROVIDER=callmebot` or `WHATSAPP_PROVIDER=custom`. Those providers use their own key and an international `WHATSAPP_TO` number. A custom sender also needs `WHATSAPP_URL` and whatever method, auth header, and JSON payload its provider expects. The `agent` setup above uses WhatsApp’s own API directly.
 
@@ -168,7 +218,7 @@ The worker saves transitions before sending and retries pending alerts in order.
 | A second poll replaces the first | Stop any other pairing process or agent integration polling with that same API key, then retry pairing. |
 | The test arrives but grid alerts don’t | Make sure the worker is still running. Check for a fresh voltage sample and a change from the last saved state. |
 
-Keep `.env` and the runtime state directory private. The first contains your credentials. The state directory contains the linked chat identity, inverter state, and pending alerts. Both are excluded from Git by default.
+Keep `.env` and the runtime data directory private. Both are excluded from Git by default. Use `npm test` to run the local dashboard, fan-out, and summary tests with simulated WhatsApp responses.
 
 ## References
 

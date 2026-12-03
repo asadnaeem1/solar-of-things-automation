@@ -1,0 +1,76 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Solar of Things · Setup</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/"><span class="mark" aria-hidden="true">&#9728;</span><span>Solar of Things</span></a>
+      <button class="quiet" id="logout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="login" class="login-panel panel" hidden>
+      <h1>Sign in to setup</h1>
+      <p>Use the dashboard password configured on your server.</p>
+      <form id="login-form">
+        <label for="password">Dashboard password</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <button class="primary" type="submit">Sign in</button>
+        <p class="feedback" id="login-feedback" role="status"></p>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden>
+      <div class="intro">
+        <h1>WhatsApp setup</h1>
+        <p>Connect the agents that should receive grid alerts and daily summaries.</p>
+      </div>
+      <div class="columns">
+        <section class="panel agents" aria-labelledby="agent-heading">
+          <div class="panel-heading">
+            <h2 id="agent-heading">Connected agents</h2>
+            <span class="count" id="agent-count">0 linked</span>
+          </div>
+          <p class="feedback" id="agent-feedback" role="status"></p>
+          <div id="pairings" aria-live="polite"></div>
+          <div id="agent-list"></div>
+          <div class="empty" id="agent-empty">
+            <p>No agents linked yet.</p>
+            <p>Add an agent to choose where alerts go.</p>
+          </div>
+        </section>
+        <div class="setup-column">
+          <section class="panel" aria-labelledby="add-heading">
+            <h2 id="add-heading">Add an agent</h2>
+            <p>In WhatsApp, open your agent’s chat and get the key from <strong>Chat info → API key</strong>.</p>
+            <form id="agent-form">
+              <label for="agent-name">Agent name</label>
+              <input id="agent-name" type="text" placeholder="Solar Alerts" maxlength="60" required>
+              <label for="agent-key">Agent API key</label>
+              <input id="agent-key" type="password" autocomplete="off" maxlength="2048" required>
+              <button class="primary" type="submit">Get pairing code</button>
+              <p class="feedback" id="pair-feedback" role="status"></p>
+            </form>
+          </section>
+          <section class="panel diagnostics" aria-labelledby="siseli-heading">
+            <h2 id="siseli-heading">Siseli connection</h2>
+            <p>Verify that the server can read your inverter.</p>
+            <button class="secondary" id="siseli-check" type="button">Check connection</button>
+            <p id="siseli-feedback" class="feedback" role="status"></p>
+          </section>
+        </div>
+      </div>
+    </section>
+    <p id="loading" class="loading" role="status">Opening setup…</p>
+  </main>
+</body>
+</html>

@@ -28,11 +28,13 @@ class ExpiredSession extends Error {}
 
 export function createSiseliClient({ account, password, deviceId, timeZone, maxAgeMs, request = fetch }) {
   let session;
+  let renewal;
 
-  async function call(path, { body, token } = {}) {
+  async function call(path, { body, token, signed = !token } = {}) {
     const headers = { 'Accept-Language': 'en', 'IOT-Time-Zone': timeZone };
     if (token) headers['IOT-Token'] = token;
-    if (body) Object.assign(headers, sign(body), { 'Content-Type': 'application/json' });
+    if (body) headers['Content-Type'] = 'application/json';
+    if (body && signed) Object.assign(headers, sign(body));
 
     let response;
     try {
@@ -62,12 +64,17 @@ export function createSiseliClient({ account, password, deviceId, timeZone, maxA
 
   async function getSession() {
     if (session?.expiresAt > Date.now() + 60000) return session.accessToken;
+    return renewal ??= renewSession().finally(() => { renewal = null; });
+  }
+
+  async function renewSession() {
     let data;
     const previous = session;
     if (previous?.refreshToken) {
       try {
         data = await call('/login/refresh/access/token', {
           token: previous.accessToken,
+          signed: true,
           body: JSON.stringify({ accessToken: previous.accessToken, refreshToken: previous.refreshToken }),
         });
       } catch (error) {
@@ -86,17 +93,28 @@ export function createSiseliClient({ account, password, deviceId, timeZone, maxA
     return session.accessToken;
   }
 
-  return async function latestReading() {
-    const path = `/deviceState/simple/state/latest/v1?${new URLSearchParams({ deviceId })}`;
+  async function authenticated(path, payload) {
+    const body = payload === undefined ? undefined : JSON.stringify(payload);
     const token = await getSession();
-    let data;
     try {
-      data = await call(path, { token });
+      return await call(path, { token, body });
     } catch (error) {
       if (!(error instanceof ExpiredSession)) throw error;
-      session.expiresAt = 0;
-      data = await call(path, { token: await getSession() });
+      if (session?.accessToken === token) session.expiresAt = 0;
+      return call(path, { token: await getSession(), body });
     }
+  }
+
+  function number(field, units, max = Infinity) {
+    if (field?.isHidden || !Object.hasOwn(units, field?.unit)
+        || !Number.isFinite(field.value) || field.value < 0) return null;
+    const value = field.value * units[field.unit];
+    return value <= max ? value : null;
+  }
+
+  async function latestReading() {
+    const path = '/deviceState/simple/state/latest/v1?' + new URLSearchParams({ deviceId });
+    const data = await authenticated(path);
 
     const field = data?.fields?.acInputVoltage;
     const voltage = field?.value;
@@ -111,6 +129,50 @@ export function createSiseliClient({ account, password, deviceId, timeZone, maxA
     if (!Number.isFinite(timestamp) || age > maxAgeMs || age < -120000) {
       throw new Error('Siseli reading is stale or has an invalid timestamp');
     }
-    return { voltage, timestamp };
-  };
+    const fields = data.fields;
+    const kilowatts = { W: 0.001, kW: 1 };
+    return {
+      voltage, timestamp,
+      pvKw: number(fields.generationPower, kilowatts) ?? number(fields.pvInputPower, kilowatts),
+      dailyPvKwh: number(fields.pvGeneratedEnergyOfDay, { Wh: 0.001, kWh: 1 }),
+      loadKw: number(fields.load_power, kilowatts) ?? number(fields.acOutputActivePower, kilowatts),
+      batteryPct: number(fields.batteryCapacity, { '%': 1 }, 100) ?? number(fields.batterySOC, { '%': 1 }, 100),
+    };
+  }
+
+  async function* list(path, parameters = {}) {
+    const count = 50;
+    for (let page = 1; page <= 20; page++) {
+      const data = await authenticated(path, { ...parameters, page, count });
+      const items = data?.list;
+      if (!Array.isArray(items)) return;
+      yield* items;
+      if (items.length < count || page * count >= Number(data.total)) return;
+    }
+  }
+
+  let stationId;
+  async function stationGeneration(day) {
+    if (!stationId) {
+      for await (const station of list('/station/list')) {
+        if (station?.id == null) continue;
+        for await (const device of list('/device/list', { stationId: String(station.id) })) {
+          if (String(device?.id) === deviceId) {
+            stationId = String(station.id);
+            break;
+          }
+        }
+        if (stationId) break;
+      }
+    }
+    if (!stationId) return null;
+
+    const query = new URLSearchParams({ stationId, summaryCategoryKey: 'pvInverterElectricityQuantityClass' });
+    const data = await authenticated('/stationOverView/stateAttributeSummary/category/monthly?' + query, { time: day.slice(0, 7) });
+    const field = data?.properties?.find(item => item?.property?.key === 'pvGeneratedEnergy');
+    const point = field?.timePoints?.find(item => item?.time === day && item.isRealValue === true);
+    return number({ unit: field?.property?.unit, value: point?.value }, { Wh: 0.001, kWh: 1 });
+  }
+
+  return { latestReading, stationGeneration };
 }
