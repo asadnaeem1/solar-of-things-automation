@@ -15,9 +15,10 @@ flowchart LR
 An example alert looks like this:
 
 ```text
-Grid went off
-Inverter AC input: 0 V
-Reading time: 15 Jan 2026, 7:30 pm
+🔴 *Grid went off*
+
+Observed at 15 Jan 2026, 7:30 pm
+AC input · 0 V
 ```
 
 ## What you need
@@ -92,7 +93,7 @@ Pair again if you rotate the API key, move to a different WhatsApp account, or s
 npm run test:whatsapp
 ```
 
-This sends one real message per linked agent. Open the agent chat and look for `Solar Max test: WhatsApp alerts are connected.` Once it arrives, start the worker:
+This sends one real message per linked agent. Open the agent chat and look for **✅ Solar Max test** Once it arrives, start the worker:
 
 ```bash
 npm start
@@ -110,7 +111,7 @@ The setup page manages WhatsApp delivery and checks the Siseli connection. It do
 4. Under **Add an agent**, enter an agent name and the API key from that agent’s WhatsApp chat. Choose **Get pairing code** and send the displayed code in that exact chat.
 5. Once the agent appears under **Connected agents**, choose **Send test** and check that chat. Repeat for each agent that should receive alerts.
 
-Every linked agent receives new grid alerts and daily summaries. Each agent must be paired with the WhatsApp account that created it. A delivery failure retries independently for that agent. Removing an agent also removes its queued alerts. The existing agent linked in `data/whatsapp-agent.json` is imported on the first run with its matching `.env` key.
+New and existing agents start with **All alerts and midnight summary**. Change **Notifications** for any agent to send only grid and battery alerts, only the midnight summary, or both. A change also removes queued messages of the disabled type. The **Send test** button works with any setting. Each agent must be paired with the WhatsApp account that created it. A delivery failure retries independently for that agent. Removing an agent also removes its queued alerts. The existing agent linked in `data/whatsapp-agent.json` is imported on the first run with its matching `.env` key.
 
 ### Access from another device
 
@@ -139,6 +140,8 @@ At midnight in `TIME_ZONE`, the worker prepares a summary for the day that just 
 | Daily solar generation | The station’s daily kWh total from Siseli. For a station with multiple inverters, this is the station-wide total. If unavailable, use the latest daily inverter counter or estimate kWh from observed power samples up to 15 minutes apart. Estimates state their sample coverage. |
 | Peak solar, peak load, and battery range | The maximum or range across valid readings saved for the day, when those fields are available. |
 | Grid off and on times | Timestamped changes in the inverter’s AC input voltage. The time is when the cloud sample observed the change. |
+| Outage count and longest observed outage | Counts off periods that were observed during the local day, including an outage that was already underway. The longest figure uses only the covered portion of each outage on that day. |
+| Observed downtime | Time attributed to grid-off readings within the local day. It is estimated only between consecutive samples no more than `MAX_SAMPLE_AGE_SECONDS` apart. The message shows the covered time as well. |
 | Sample coverage | Number of stored samples and the first and last observed time. |
 
 SQLite keeps one row per distinct inverter timestamp in `data/solar.sqlite` by default. Days with little telemetry can have partial metrics. The worker does not reconstruct missing grid changes or solar peaks from before it started recording. Keep the database private and on persistent storage. It also contains linked agent keys and the pending delivery queue.
@@ -184,6 +187,7 @@ On Windows or macOS, the same `npm start` command works in a terminal. If you wa
 | `SISELI_DEVICE_ID` | Required | Numeric `deviceId` from the portal. |
 | `WHATSAPP_PROVIDER` | `agent` | Uses the personal WhatsApp Agent Platform. |
 | `WHATSAPP_API_KEY` | Required | API key from the agent chat. |
+| `LOW_BATTERY_THRESHOLD` | `20` | Send one low-battery warning per outage when the inverter reports a battery percentage below this threshold. Set it to `0` to disable. |
 | `POLL_SECONDS` | `60` | Delay between checks. The minimum is 30 seconds. |
 | `MAX_SAMPLE_AGE_SECONDS` | `900` | Maximum age of a sample eligible to change the grid state. The minimum is 60 seconds. |
 | `DB_PATH` | `data/solar.sqlite` | Stores readings, linked agents, and the delivery queue. Run with a separate database when changing inverter or time zone. |
@@ -203,7 +207,7 @@ Existing installations can also use `WHATSAPP_PROVIDER=callmebot` or `WHATSAPP_P
 | Off | Above `0 V` | Send **Grid is back**. |
 | On or off | Missing, stale, or already seen | Keep the last known state. |
 
-Alerts include the inverter’s AC input voltage and sample time. Checking once a minute does not make the logger upload once a minute. Siseli samples can arrive several minutes apart, so alerts may arrive late and short outages between samples can be missed. If the logger goes offline during an outage, the worker waits for a fresh reading instead of treating the missing data as `0 V`.
+Alerts include the inverter’s AC input voltage and sample time. A low-battery warning can go out once during each outage, even if the first off-grid reading is already below the threshold. The next observed return to grid power re-arms it. A recovery alert includes the time between the first observed off and on readings when the start was recorded. Long sample gaps make the duration uncertain. The midnight total clips intervals to the local day and leaves time outside known sample pairs out of the calculation. Checking once a minute does not make the logger upload once a minute. Siseli samples can arrive several minutes apart, so alerts may arrive late and short outages between samples can be missed. If the logger goes offline during an outage, the worker waits for a fresh reading instead of treating the missing data as `0 V`.
 
 The worker saves transitions before sending and retries pending alerts in order. It resumes from its saved state after a restart. A retry can produce a duplicate if WhatsApp accepts an alert but the connection drops before the worker receives the acknowledgment.
 

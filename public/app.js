@@ -63,6 +63,38 @@ function rowFor(name, status, style = '') {
   return row;
 }
 
+function notificationPreference(bot) {
+  const field = create('label', '', 'notification-preference');
+  field.append(create('span', 'Notifications'));
+  const select = create('select');
+  select.setAttribute('aria-label', 'Notifications for ' + bot.name);
+  for (const [mode, text] of [
+    ['all', 'All alerts and midnight summary'],
+    ['alerts', 'Grid and battery alerts only'],
+    ['summary', 'Midnight summary only'],
+  ]) {
+    const option = create('option', text);
+    option.value = mode;
+    select.append(option);
+  }
+  select.value = bot.notificationMode;
+  select.addEventListener('change', async () => {
+    select.disabled = true;
+    try {
+      await api('/api/bots/' + bot.id, 'PATCH', { notificationMode: select.value });
+      feedback('agent-feedback', 'Notifications updated for ' + bot.name + '.');
+      await refresh();
+    } catch (error) {
+      select.value = bot.notificationMode;
+      feedback('agent-feedback', error.message, true);
+    } finally {
+      select.disabled = false;
+    }
+  });
+  field.append(select);
+  return field;
+}
+
 function showAgents({ bots, pairings }) {
   if (waitingFor && bots.some(bot => bot.id === waitingFor)) {
     feedback('pair-feedback', 'Agent linked. Use Send test to verify delivery.');
@@ -91,6 +123,7 @@ function showAgents({ bots, pairings }) {
     else if (bot.lastError) row.append(create('p', bot.lastError));
     else if (bot.lastSent) row.append(create('p', 'Last accepted ' + new Date(bot.lastSent).toLocaleString()));
     else row.append(create('p', 'Ready to receive notifications.'));
+    row.append(notificationPreference(bot));
     const actions = create('div', '', 'row-actions');
     const test = button('Send test', 'secondary', async element => {
       element.disabled = true;

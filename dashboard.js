@@ -122,6 +122,17 @@ export async function startDashboard(env, bots, latestReading) {
         if (!bots.queueTest(botAction[1])) return reply(409, { error: 'This agent has a test queued or was removed.' });
         return reply(202, { queued: true });
       }
+      if (botAction && method === 'PATCH' && !botAction[2]) {
+        const { notificationMode } = await readJson(req);
+        if (!['all', 'alerts', 'summary'].includes(notificationMode)) {
+          return reply(400, { error: 'Choose grid and battery alerts, the midnight summary, or both.' });
+        }
+        if (!bots.setNotificationMode(botAction[1], notificationMode)) {
+          return reply(404, { error: 'Agent was already removed.' });
+        }
+        return reply(200, { notificationMode });
+      }
+
       if (botAction && method === 'DELETE' && !botAction[2]) {
         return bots.remove(botAction[1]) ? reply(200, { removed: true }) : reply(404, { error: 'Agent was already removed.' });
       }

@@ -5,7 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { createSiseliClient } from './siseli.js';
 import { createBotManager, importEnvBot, pairEnvBot } from './bots.js';
-import { localCalendar, previousDay, buildSummary } from './summary.js';
+import { localCalendar, previousDay, observedDowntime, buildSummary } from './summary.js';
+import { formatGridAlert, formatLowBatteryAlert } from './notification-text.js';
 import { openStore } from './store.js';
 import { startDashboard } from './dashboard.js';
 
@@ -47,14 +48,11 @@ async function main(env, command) {
   const timeZone = env.TIME_ZONE || 'Asia/Karachi';
   const { dayFor, timeFor } = localCalendar(timeZone);
   const timeFormat = new Intl.DateTimeFormat('en-PK', { timeZone, dateStyle: 'medium', timeStyle: 'short' });
-  const siseli = createSiseliClient({ account, password, deviceId, timeZone, maxAgeMs: seconds(env, 'MAX_SAMPLE_AGE_SECONDS', 900, 60) });
+  const maxAgeMs = seconds(env, 'MAX_SAMPLE_AGE_SECONDS', 900, 60);
+  const siseli = createSiseliClient({ account, password, deviceId, timeZone, maxAgeMs });
   let liveRequest;
   const latest = () => liveRequest ??= siseli.latestReading().finally(() => { liveRequest = null; });
-  const alertFor = ({ grid, voltage, timestamp }) => [
-    grid === 'off' ? 'Grid went off' : 'Grid is back',
-    'Inverter AC input: ' + voltage + ' V',
-    'Reading time: ' + timeFormat.format(timestamp),
-  ].join('\n');
+  const alertFor = reading => formatGridAlert(reading, timeFormat.format);
 
   if (command === '--check-siseli') {
     const reading = await latest();
@@ -66,8 +64,15 @@ async function main(env, command) {
     return;
   }
 
+  const lowBatteryThreshold = Number(env.LOW_BATTERY_THRESHOLD?.trim() || 20);
+  if (!Number.isInteger(lowBatteryThreshold) || lowBatteryThreshold < 0 || lowBatteryThreshold > 100) {
+    throw new Error('Set LOW_BATTERY_THRESHOLD to a whole number from 0 to 100.');
+  }
+  const batteryAlertFor = data => formatLowBatteryAlert(data, timeFormat.format);
   const oldState = resolve(env.STATE_PATH || 'data/grid-state.json');
-  const store = openStore(resolve(env.DB_PATH || 'data/solar.sqlite'), { deviceId, timeZone, firstDay: dayFor(Date.now()) });
+  const store = openStore(resolve(env.DB_PATH || 'data/solar.sqlite'), {
+    deviceId, timeZone, firstDay: dayFor(Date.now()), maxGapMs: maxAgeMs, lowBatteryThreshold,
+  });
   const stop = new AbortController();
   let dashboard;
   const tasks = [];
@@ -102,7 +107,7 @@ async function main(env, command) {
         console.warn(error.message);
         return null;
       });
-      if (reading) store.recordReading(reading, dayFor(reading.timestamp), alertFor);
+      if (reading) store.recordReading(reading, dayFor(reading.timestamp), alertFor, batteryAlertFor);
     }
     async function summarize() {
       const day = store.daysToSummarize(previousDay(dayFor(Date.now())));
@@ -111,7 +116,9 @@ async function main(env, command) {
         console.warn('Station generation unavailable for ' + day + ': ' + error.message);
         return null;
       });
-      const message = buildSummary(day, store.readDay(day), stationKwh, timeFor);
+      const data = store.readDay(day);
+      const downtime = observedDowntime(day, data, dayFor, maxAgeMs);
+      const message = buildSummary(day, data, stationKwh, timeFor, downtime);
       if (store.queueSummary(day, message)) console.log('Queued solar summary for ' + day + '.');
     }
     tasks.push(repeat(poll, interval, stop.signal), repeat(summarize, 10000, stop.signal), repeat(bots.dispatch, 2000, stop.signal));

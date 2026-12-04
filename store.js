@@ -3,7 +3,9 @@ import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export function openStore(path, { deviceId, timeZone, firstDay }) {
+const MODE_COLUMN = "notificationMode TEXT NOT NULL DEFAULT 'all' CHECK(notificationMode IN ('all', 'alerts', 'summary'))";
+
+export function openStore(path, { deviceId, timeZone, firstDay, maxGapMs = 900000, lowBatteryThreshold = 20 }) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, 'a', 0o600));
   if (process.platform !== 'win32') chmodSync(path, 0o600);
@@ -21,7 +23,7 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
     'CREATE TABLE IF NOT EXISTS summaries (day TEXT PRIMARY KEY, message TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS bots (' +
     '  id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, apiKey TEXT,' +
-    '  keyHash TEXT UNIQUE, recipient TEXT, addedAt INTEGER NOT NULL, lastSent INTEGER, lastError TEXT' +
+    '  keyHash TEXT UNIQUE, recipient TEXT, addedAt INTEGER NOT NULL, lastSent INTEGER, lastError TEXT, ' + MODE_COLUMN +
     ');' +
     'CREATE TABLE IF NOT EXISTS outbox (' +
     '  id INTEGER PRIMARY KEY, botId TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,' +
@@ -48,6 +50,9 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
       setSetting('deviceId', deviceId);
       setSetting('timeZone', timeZone);
       setSetting('firstDay', firstDay);
+      if (!db.prepare('PRAGMA table_info(bots)').all().some(field => field.name === 'notificationMode')) {
+        db.exec('ALTER TABLE bots ADD COLUMN ' + MODE_COLUMN);
+      }
       if (getSetting('deviceId') !== deviceId || getSetting('timeZone') !== timeZone) {
         throw new Error('This SQLite file belongs to a different inverter or TIME_ZONE. Choose a separate DB_PATH.');
       }
@@ -71,11 +76,22 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
   }
 
   function enqueueAll(kind, message) {
-    db.prepare('INSERT INTO outbox (botId, kind, message, due) SELECT id, ?, ?, ? FROM bots')
-      .run(kind, message, Date.now());
+    const mode = kind === 'summary' ? 'summary' : 'alerts';
+    return db.prepare(
+      "INSERT INTO outbox (botId, kind, message, due) SELECT id, ?, ?, ? FROM bots WHERE notificationMode IN ('all', ?)",
+    ).run(kind, message, Date.now(), mode).changes;
   }
 
-  function recordReading(reading, day, alertFor) {
+  function setNotificationMode(id, mode) {
+    return atomic(() => {
+      if (!db.prepare('UPDATE bots SET notificationMode=? WHERE id=?').run(mode, id).changes) return false;
+      if (mode === 'summary') db.prepare("DELETE FROM outbox WHERE botId=? AND kind IN ('grid', 'battery')").run(id);
+      if (mode === 'alerts') db.prepare("DELETE FROM outbox WHERE botId=? AND kind='summary'").run(id);
+      return true;
+    });
+  }
+
+  function recordReading(reading, day, alertFor, batteryAlertFor) {
     return atomic(() => {
       const previous = db.prepare('SELECT timestamp, voltage FROM readings ORDER BY timestamp DESC LIMIT 1').get()
         ?? JSON.parse(getSetting('legacyReading') || 'null');
@@ -85,8 +101,27 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
           reading.loadKw ?? null, reading.batteryPct ?? null);
       if (previous && (previous.voltage === 0) !== (reading.voltage === 0)) {
         const grid = reading.voltage === 0 ? 'off' : 'on';
+        let outageStartedAt;
+        let outageHasGap = false;
+        if (grid === 'on') {
+          const lastEvent = db.prepare('SELECT timestamp, grid FROM grid_events ORDER BY timestamp DESC LIMIT 1').get();
+          if (lastEvent?.grid === 'off') {
+            outageStartedAt = lastEvent.timestamp;
+            outageHasGap = Boolean(db.prepare(
+              'SELECT 1 FROM (SELECT timestamp - LAG(timestamp) OVER (ORDER BY timestamp) AS gap ' +
+              'FROM readings WHERE timestamp >= ?) WHERE gap > ? LIMIT 1',
+            ).get(outageStartedAt, maxGapMs));
+          }
+        }
         db.prepare('INSERT INTO grid_events VALUES (?, ?, ?)').run(reading.timestamp, day, grid);
-        enqueueAll('grid', alertFor({ ...reading, grid }));
+        enqueueAll('grid', alertFor({ ...reading, grid, outageStartedAt, outageHasGap }));
+      }
+      if (reading.voltage !== 0) {
+        if (previous?.voltage === 0) db.prepare("DELETE FROM settings WHERE key='lowBatteryNotified'").run();
+      } else if (batteryAlertFor && Number.isFinite(reading.batteryPct)
+                 && reading.batteryPct < lowBatteryThreshold && !getSetting('lowBatteryNotified')) {
+        const message = batteryAlertFor({ ...reading, threshold: lowBatteryThreshold });
+        if (enqueueAll('battery', message)) setSetting('lowBatteryNotified', '1');
       }
       return true;
     });
@@ -108,14 +143,14 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
   }
 
   return {
-    getSetting, setSetting, atomic, addBot, upsertEnvBot, recordReading, importLegacyGrid,
+    getSetting, setSetting, atomic, addBot, upsertEnvBot, recordReading, importLegacyGrid, setNotificationMode,
     close: () => db.close(),
     getBot: id => db.prepare('SELECT * FROM bots WHERE id = ?').get(id),
     hasKey: hash => Boolean(db.prepare('SELECT 1 FROM bots WHERE keyHash = ?').get(hash)),
     botCount: () => db.prepare('SELECT count(*) AS count FROM bots').get().count,
     removeBot: id => db.prepare('DELETE FROM bots WHERE id = ?').run(id).changes > 0,
     listBots: () => db.prepare(
-      "SELECT id, name, provider, addedAt, lastSent, lastError, EXISTS(SELECT 1 FROM outbox o WHERE o.botId=b.id AND o.kind='test') AS testPending " +
+      "SELECT id, name, provider, addedAt, lastSent, lastError, notificationMode, EXISTS(SELECT 1 FROM outbox o WHERE o.botId=b.id AND o.kind='test') AS testPending " +
       'FROM bots b ORDER BY addedAt, name',
     ).all(),
     queueTest(id, message) {
@@ -141,6 +176,8 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
       return {
         readings: db.prepare('SELECT * FROM readings WHERE day=? ORDER BY timestamp').all(day),
         events: db.prepare('SELECT timestamp, grid FROM grid_events WHERE day=? ORDER BY timestamp').all(day),
+        before: db.prepare('SELECT timestamp, voltage FROM readings WHERE day<? ORDER BY day DESC, timestamp DESC LIMIT 1').get(day),
+        after: db.prepare('SELECT timestamp, voltage FROM readings WHERE day>? ORDER BY day, timestamp LIMIT 1').get(day),
       };
     },
     dueJobs(now) {
@@ -152,11 +189,10 @@ export function openStore(path, { deviceId, timeZone, firstDay }) {
     },
     finishJob(job, error, retryAt) {
       atomic(() => {
-        if (error && job.kind !== 'test') {
-          db.prepare('UPDATE outbox SET due=?, attempts=attempts+1 WHERE id=?').run(retryAt, job.id);
-        } else {
-          db.prepare('DELETE FROM outbox WHERE id=?').run(job.id);
-        }
+        const update = error && job.kind !== 'test'
+          ? db.prepare('UPDATE outbox SET due=?, attempts=attempts+1 WHERE id=?').run(retryAt, job.id)
+          : db.prepare('DELETE FROM outbox WHERE id=?').run(job.id);
+        if (!update.changes) return;
         if (error) db.prepare('UPDATE bots SET lastError=? WHERE id=?').run(error, job.botId);
         else db.prepare('UPDATE bots SET lastSent=?, lastError=NULL WHERE id=?').run(Date.now(), job.botId);
       });

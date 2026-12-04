@@ -2,9 +2,9 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { createWhatsAppAgent, isAgentRecipient } from './whatsapp-agent.js';
 import { createWhatsAppSender } from './whatsapp.js';
+import { TEST_MESSAGE } from './notification-text.js';
 
 const keyHash = key => createHash('sha256').update(key).digest('hex');
-export const TEST_MESSAGE = 'Solar Max test: WhatsApp alerts are connected.';
 const LEGACY_ID = 'env';
 
 export function importEnvBot(store, env, link) {
@@ -126,6 +126,7 @@ export function createBotManager(store, env, { createAgent = createWhatsAppAgent
   return {
     list, startPairing, dispatch, testAll,
     remove: id => store.removeBot(id),
+    setNotificationMode: (id, mode) => store.setNotificationMode(id, mode),
     queueTest: id => store.queueTest(id, TEST_MESSAGE),
   };
 }

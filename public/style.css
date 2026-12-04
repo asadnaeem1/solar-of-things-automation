@@ -38,15 +38,25 @@ p { max-width: 65ch; color: var(--muted); }
 .row-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .5rem; }
 .row-head strong { min-width: 0; overflow-wrap: anywhere; }
 .row p { margin-top: .35rem; overflow-wrap: anywhere; }
+.notification-preference { display: grid; gap: .28rem; margin-top: .75rem; max-width: 22rem; }
+.notification-preference span { font-weight: 650; font-size: .9375rem; }
+.notification-preference select {
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid #9fb7ad;
+  padding: .5rem .7rem;
+  min-width: 0;
+  max-width: 100%;
+}
 .row-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .7rem; }
 .empty { background: #f2f6f4; border: 1px dashed var(--line); padding: 1rem; border-radius: .75rem; margin-top: 1rem; }
 .empty p:first-child { font-weight: 700; color: var(--ink); }
 form { display: grid; gap: .5rem; margin-top: 1rem; }
 form label { font-weight: 650; font-size: .9375rem; }
 form input + label { margin-top: .2rem; }
-input, button { font: inherit; min-height: 2.75rem; border-radius: .5rem; }
+input, button, select { font: inherit; min-height: 2.75rem; border-radius: .5rem; }
 input { min-width: 0; padding: .6rem .7rem; border: 1px solid #9fb7ad; color: var(--ink); background: #fff; }
-input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid #438a70; outline-offset: 3px; }
+input:focus-visible, button:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid #438a70; outline-offset: 3px; }
 button { cursor: pointer; padding: .55rem .8rem; font-weight: 650; border: 1px solid transparent; }
 button:disabled { cursor: wait; opacity: .65; }
 .primary { background: var(--accent); color: #fff; margin-top: .35rem; }
